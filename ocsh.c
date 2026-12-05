@@ -13,6 +13,10 @@
 #include <readline/history.h>
 #include <signal.h>
 #include <errno.h>
+#include <stddef.h>
+#include <limits.h>
+#define MAX_HISTORY 100
+#define MAX_COMMAND_LENGTH 100
 
 
 
@@ -32,10 +36,19 @@ enum command
     NEWDIR,
     NEWFILE,
     CLEAN,
+    EXPORT,
+    INCREMENT,
     UNKNOWN
 };
 enum command parse_command(const char *input)
 {
+    size_t len = strlen(input);
+
+    if (len > 2 && strcmp(input + len - 2, "++") == 0)
+    {
+        return INCREMENT;
+    }
+
     if (strcmp(input, "quit") == 0)
     {
         return QUIT;
@@ -92,23 +105,27 @@ enum command parse_command(const char *input)
     {
         return CLEAN;
     }
+    else if (strcmp(input, "export") == 0)
+    {
+        return EXPORT;
+    }
     else
     {
         return UNKNOWN;
     }
 }
 
+char history[MAX_HISTORY][MAX_COMMAND_LENGTH]; // Circular buffer for command history
+int history_count = 0; // Number of commands stored in history
+int last_exit_status = 0; // Last exit status of a command
+pid_t last_background_pid = 0; // Last background process PID
 
-#define MAX_HISTORY 100
-#define MAX_COMMAND_LENGTH 100
-
-char history[MAX_HISTORY][MAX_COMMAND_LENGTH];
-int history_count = 0;
 
 void clean_screen()
 {
     printf("\033[2J\033[H");
 }
+
 
 int get_terminal_width()
 {
@@ -116,6 +133,7 @@ int get_terminal_width()
     ioctl(STDOUT_FILENO, TIOCGWINSZ, &w);
     return w.ws_col;
 }
+
 
 void print_separator_line()
 {
@@ -140,8 +158,9 @@ void print_centered(const char *text)
     printf("\033[1;31m%s\033[0m\n", text);
 }
 
-// Built-in command implementations
 
+
+// Built-in command implementations
 
     void go(const char *path)
     {
@@ -176,20 +195,65 @@ void print_centered(const char *text)
         printf("%s\n", message);
     }
 
+    // Display available commands and their descriptions    
     void info(void)
     {
         printf("Available commands:\n");
-        printf("  go <path>      - Change the current directory to <path>\n");
-        printf("  path           - Display the current working directory\n");
-        printf("  list           - List files in the current directory\n");
-        printf("\t list -l        - List files in the current directory in a long format\n");
-        printf("  copy           - copy a file content into another file\n");
-        printf("\t  copy -r          - copy a directory content into another directory (recursivement)\n");
-        printf("  move           - move aka rename a file into another file");
-        printf("\t  move -r        - move aka rename a directory into another directory (recursivement)");
-        printf("  say <message>  - Print <message> to the console\n");
-        printf("  quit           - Exit the shell\n");
+
+        // Navigation
+        printf("  go <path>          - Change the current directory to <path>\n");
+        printf("  path               - Display the current working directory\n");
+
+        // File and directory listing
+        printf("  list               - List files in the current directory\n");
+        printf("  list -l            - List files in long format\n");
+
+        // File and directory operations
+        printf("  show <file>        - Display the contents of a file\n");
+        printf("  copy <src> <dest>  - Copy a file\n");
+        printf("  copy -r <src> <dest> - Copy a directory recursively\n");
+        printf("  move <src> <dest>  - Move or rename a file\n");
+        printf("  move -r <src> <dest> - Move or rename a directory recursively\n");
+        printf("  del <target>       - Delete a file or directory\n");
+        printf("  newdir <name>      - Create a new directory\n");
+        printf("  newfile <name>     - Create a new empty file\n");
+
+        // Output and information
+        printf("  say <message>      - Print a message to the console\n");
+        printf("  info               - Display available commands\n");
+        printf("  clean              - Clear the terminal screen\n");
+
+        // History and configuration
+        printf("  past               - Display command history\n");
+        printf("  export NAME=VALUE  - Create or update an environment variable\n");
+
+        // Script-related operations
+        printf("  i++                - Increment a numeric environment variable\n");
+        printf("  if <condition>     - Start a conditional block\n");
+        printf("  else               - Execute the alternative conditional block\n");
+        printf("  endif              - End a conditional block\n");
+        printf("  for <var> in <values> - Start a for loop\n");
+        printf("  endfor             - End a for loop\n");
+        printf("  while <condition>  - Start a while loop\n");
+        printf("  endwhile           - End a while loop\n");
+
+        // Shell control
+        printf("  quit               - Return from Manual Mode to the main menu\n");
+
+        // Special operators
+        printf("\nSpecial operators:\n");
+        printf("  >                  - Redirect output (overwrite)\n");
+        printf("  >>                 - Redirect output (append)\n");
+        printf("  <                  - Redirect input\n");
+        printf("  &                  - Execute a command in the background\n");
+        printf("  ->                 - Connect commands using a pipe\n");
+        printf("  $VAR / ${VAR}      - Expand environment variables\n");
+        printf("  $?                 - Display the last exit status\n");
+        printf("  $!                 - Display the last background process PID\n");
+        printf("  $(command)         - Command substitution\n");
+        printf("  `command`          - Command substitution using backticks\n");
     }
+
 
     
 // Save command to history
@@ -541,14 +605,29 @@ void print_centered(const char *text)
         }
         else
         {
+            if(background){
+                last_background_pid = pid;
+            }
             if(!background){
-                while(waitpid(pid, NULL, 0) == -1){
+                int status;
+
+                while(waitpid(pid, &status, 0) == -1){
+                    
+
                     if(errno == EINTR)
                         continue;
                     
                     perror("waitpid");
-                    break;
+                    return;
                 }
+                
+                if(WIFEXITED(status)){
+                    last_exit_status = WEXITSTATUS(status);
+
+                }else if(WIFSIGNALED(status)){
+                        last_exit_status = 128 + WTERMSIG(status);
+
+                    }
             }
         }
     }
@@ -806,9 +885,450 @@ void print_centered(const char *text)
     
     void reap_finished_children(void){
         while(waitpid(-1, NULL, WNOHANG) > 0){
-
+            //
         }
     }
+
+
+    //export
+    void export_variable(char *input)
+    {
+        char *equal = strchr(input, '=');
+
+        if (equal == NULL)
+        {
+            printf("export: invalid syntax. Use NAME=VALUE\n");
+            return;
+        }
+
+        *equal = '\0';
+
+        char *name = input;
+        char *value = equal + 1;
+
+        if (name[0] == '\0')
+        {
+            printf("export: variable name cannot be empty\n");
+            return;
+        }
+
+        if (setenv(name, value, 1) == -1)
+        {
+            perror("export");
+        }
+    }
+    //$NAME
+    char *expand_variable(char *input)
+    {
+        static char result[1024];
+        char *src = input;
+        char *dst = result;
+
+        while(*src != '\0'){
+            if(*src == '$'){
+
+                src++;
+
+                if (*src == '?')
+                {
+                    char status[20];
+
+                    snprintf(status, sizeof(status), "%d", last_exit_status);
+
+                    for (int j = 0; status[j] != '\0'; j++)
+                    {
+                        *dst++ = status[j];
+                    }
+
+                    src++;
+                    continue;
+                }
+
+                if (*src == '!')
+                {
+                    char pid_str[20];
+
+                    snprintf(pid_str, sizeof(pid_str), "%d", (int)last_background_pid);
+
+                    for (int j = 0; pid_str[j] != '\0'; j++)
+                    {
+                        *dst++ = pid_str[j];
+                    }
+
+                    src++;
+                    continue;
+                }
+
+                int braced = 0;
+                
+                if(*src == '{'){
+                    braced = 1;
+                    src++;
+                }
+                char name[256];
+                int i = 0;
+
+                while((*src >= 'A' && *src <= 'Z')||
+                      (*src >= 'a' && *src <= 'z')||
+                      (*src >= '0' && *src <= '9')||
+                       *src == '_')
+                    {
+                        name[i++] = *src++;                        
+                    }
+                name[i] = '\0';
+                
+                if(braced && *src == '}')
+                    src++;
+
+                char *value = getenv(name);
+                if(value != NULL){
+                    while(*value != '\0' && (size_t)(dst - result) < sizeof(result) - 1)
+                        *dst++ = *value++;
+                }
+            }
+            else{
+                *dst++ = *src++;
+            }
+        }
+
+        *dst = '\0';
+        return result;
+    }
+
+    char *extract_substitution(char *input)
+    {
+        static char sub_command[1024];
+
+        char *start = strstr(input, "$(");
+
+        if (start == NULL)
+            return NULL;
+
+        start += 2;
+
+        char *end = strchr(start, ')');
+
+        if (end == NULL)
+            return NULL;
+
+        size_t length = end - start;
+
+        if (length >= sizeof(sub_command))
+            return NULL;
+
+        strncpy(sub_command, start, length);
+        sub_command[length] = '\0';
+
+        return sub_command;
+    }
+    
+    char *extract_backticks(char *input)
+    {
+        static char sub_command[1024];
+
+        char *start = strchr(input, '`');
+
+        if (start == NULL)
+            return NULL;
+
+        start++;
+
+        char *end = strchr(start, '`');
+
+        if (end == NULL)
+            return NULL;
+
+        size_t length = end - start;
+
+        if (length >= sizeof(sub_command))
+            return NULL;
+
+        strncpy(sub_command, start, length);
+        sub_command[length] = '\0';
+
+        return sub_command;
+    }
+    char *command_substitution(char *command)
+    {
+        int pipe_fd[2];
+
+        if (pipe(pipe_fd) == -1)
+        {
+            perror("pipe");
+            return NULL;
+        }
+
+        pid_t pid = fork();
+
+        if (pid == -1)
+        {
+            perror("fork");
+            close(pipe_fd[0]);
+            close(pipe_fd[1]);
+            return NULL;
+        }
+
+        if (pid == 0)
+        {
+            close(pipe_fd[0]);
+
+            dup2(pipe_fd[1], STDOUT_FILENO);
+            close(pipe_fd[1]);
+
+            // Check if the command contains a pipeline
+            if (strstr(command, "->") != NULL)
+            {
+                execute_pipe(command);
+                _exit(EXIT_SUCCESS);
+            }
+
+            char *args[MAX_COMMAND_LENGTH / 2 + 2];
+            size_t i = 0;
+
+            char *token = strtok(command, " \t\n");
+
+            while (token != NULL && i < MAX_COMMAND_LENGTH / 2)
+            {
+                args[i++] = token;
+                token = strtok(NULL, " \t\n");
+            }
+
+            args[i] = NULL;
+
+            if (args[0] != NULL)
+                execvp(translate_pipe_command(args[0]), args);
+
+            _exit(EXIT_FAILURE);
+        }
+
+        close(pipe_fd[1]);
+
+        static char output[4096];
+        size_t total = 0;
+        ssize_t bytes;
+
+        while (total < sizeof(output) - 1 &&
+            (bytes = read(pipe_fd[0], output + total,
+                            sizeof(output) - 1 - total)) > 0)
+        {
+            total += bytes;
+        }
+
+        output[total] = '\0';
+        close(pipe_fd[0]);
+
+        waitpid(pid, NULL, 0);
+
+        while (total > 0 &&
+            (output[total - 1] == '\n' || output[total - 1] == '\r'))
+        {
+            output[--total] = '\0';
+        }
+
+        return output;
+    }
+
+    char *command_generator(const char *text, int state)
+    {
+        static int index;
+        static const char *commands[] = {
+            "go", "path", "list", "say", "info",
+            "past", "show", "copy", "move", "del",
+            "newdir", "newfile", "quit", "export",
+            "osinfo", NULL
+        };
+
+        if (state == 0)
+            index = 0;
+
+        while (commands[index] != NULL)
+        {
+            const char *name = commands[index++];
+
+            if (strncmp(name, text, strlen(text)) == 0)
+                return strdup(name);
+        }
+
+        return NULL;
+    }
+
+    char **command_completion(const char *text, int start, int end)
+    {
+        (void)end;
+
+        if (start == 0)
+            return rl_completion_matches(text, command_generator);
+
+        return NULL;
+    }
+
+
+    int execute_command(char *cmd, char *option, char *argument,
+                    char *destination, char *redir_type, int background)
+    {
+        switch (parse_command(cmd))
+        {
+            case QUIT:
+                return 1;
+
+            case GO:
+                if (argument != NULL)
+                    go(argument);
+                else
+                    say("Please provide a path.");
+                break;
+
+            case PATH:
+                path();
+                break;
+
+            case LIST:
+                if (option != NULL && strcmp(option, "-l") == 0)
+                    list_long();
+                else if (option != NULL)
+                    printf("Invalid option for list command. Use '-l' for long format.\n");
+                else
+                    list();
+                break;
+
+            case SAY:
+                if (argument != NULL)
+                {
+                    argument = expand_variable(argument);
+                    say(argument);
+                }
+                else
+                    say("Please provide a message to say.");
+                break;
+
+            case INFO:
+                info();
+                break;
+
+            case PAST:
+                past();
+                break;
+
+            case SHOW:
+                if (argument != NULL)
+                {
+                    argument = expand_variable(argument);
+                    show(argument);
+                }
+                else if (redir_type != NULL && strcmp(redir_type, "<") == 0)
+                {
+                    char buffer[1024];
+                    ssize_t bytes;
+
+                    while ((bytes = read(STDIN_FILENO, buffer, sizeof(buffer))) > 0)
+                        write(STDOUT_FILENO, buffer, bytes);
+                }
+                else
+                    say("Please provide a file to show.");
+                break;
+
+            case COPY:
+                if (argument != NULL && destination != NULL)
+                    copy(argument, destination, option);
+                else if (argument == NULL)
+                    say("Please provide a source file for the copy command.");
+                else
+                    say("Please provide a destination for the copy command.");
+                break;
+
+            case MOVE:
+                if (argument != NULL && destination != NULL)
+                    move(argument, destination, option);
+                else if (argument == NULL)
+                    say("Please provide a source file for the move command.");
+                else
+                    say("Please provide a destination for the move command.");
+                break;
+
+            case DEL:
+                if (argument != NULL)
+                    del(argument, option);
+                else
+                    say("Please provide a target file or directory for the del command.");
+                break;
+
+            case NEWDIR:
+                if (argument != NULL)
+                    newdir(argument);
+                else
+                    say("Please provide a name for the new directory.");
+                break;
+
+            case NEWFILE:
+                if (argument != NULL)
+                    newfile(argument);
+                else
+                    say("Please provide a name for the new file.");
+                break;
+
+            case CLEAN:
+                clean_screen();
+                break;
+
+            case EXPORT:
+                if (argument != NULL)
+                    export_variable(argument);
+                else
+                    printf("Usage: export NAME=VALUE\n");
+                break;
+
+            case INCREMENT:
+            {
+                char variable[256];
+                size_t len = strlen(cmd);
+
+                if (len <= 2 || len - 2 >= sizeof(variable))
+                {
+                    printf("ocsh: invalid increment\n");
+                    break;
+                }
+
+                strncpy(variable, cmd, len - 2);
+                variable[len - 2] = '\0';
+
+                char *value = getenv(variable);
+
+                if (value == NULL)
+                {
+                    printf("ocsh: variable '%s' not found\n", variable);
+                    break;
+                }
+
+                char *endptr;
+                errno = 0;
+                long number = strtol(value, &endptr, 10);
+
+                if (errno != 0 || *endptr != '\0' || number == LONG_MAX)
+                {
+                    printf("ocsh: variable '%s' is not a valid integer\n", variable);
+                    break;
+                }
+
+                char new_value[256];
+                snprintf(new_value, sizeof(new_value), "%ld", number + 1);
+                if (setenv(variable, new_value, 1) == -1)
+                {
+                    perror("setenv");
+                }
+                break;
+
+            }
+                
+            default:
+                execute_external_command(cmd, option, argument, NULL, NULL, background);
+                break;
+        }
+
+        return 0;
+    }
+
+    void load_ocshrc();
+
 
 void manual_mode(void)
 {
@@ -823,7 +1343,7 @@ void manual_mode(void)
     struct sigaction sa_chld;
     sa_chld.sa_handler = sigchld_handler;
     sigemptyset(&sa_chld.sa_mask);
-    sa_chld.sa_flags = SA_RESTART;
+    sa_chld.sa_flags = 0;
     sigaction(SIGCHLD, &sa_chld, NULL);
 
 
@@ -833,10 +1353,15 @@ void manual_mode(void)
     print_centered("Manual Mode");
     print_separator_line();
 
+    load_ocshrc();
+
+    rl_attempted_completion_function = command_completion;
+
     while (1)
-    {
+    {d
         
         if(child_finished){
+
             child_finished = 0;
             reap_finished_children();
         }
@@ -857,6 +1382,55 @@ void manual_mode(void)
         command[strcspn(command, "\n")] = '\0';
 
         save_history(command);
+
+        char *sub_command = extract_substitution(command);
+        char *backtick_command = extract_backticks(command);
+
+        if (backtick_command != NULL)
+        {
+            char *result = command_substitution(backtick_command);
+
+            if (result != NULL)
+            {
+                char new_command[100];
+
+                char *start = strchr(command, '`');
+                char *end = strchr(start + 1, '`');
+
+                if (start != NULL && end != NULL)
+                {
+                    *start = '\0';
+
+                    snprintf(new_command, sizeof(new_command),
+                            "%s%s%s", command, result, end + 1);
+
+                    strcpy(command, new_command);
+                }
+            }
+        }
+
+        if (sub_command != NULL)
+        {
+            char *result = command_substitution(sub_command);
+
+            if (result != NULL)
+            {
+                char new_command[100];
+
+                char *start = strstr(command, "$(");
+                char *end = strchr(start, ')');
+
+                if (start != NULL && end != NULL)
+                {
+                    *start = '\0';
+
+                    snprintf(new_command, sizeof(new_command),
+                            "%s%s%s", command, result, end + 1);
+
+                    strcpy(command, new_command);
+                }
+            }
+        }
 
         /* Handle pipelines before the single-command strtok parser can consume their arguments. */
         char *pipe_detection = strstr(command, "->");
@@ -985,159 +1559,13 @@ void manual_mode(void)
         }
 
         // Return to main menu
-        switch (parse_command(cmd))
+        if (execute_command(cmd, option, argument,
+                    destination, redir_type, background))
         {
-            case QUIT:
-                return;
-
-            case GO:
-                if (argument != NULL)
-                {
-                    go(argument);
-                }
-                else
-                {
-                    say("Please provide a path.");
-                }
-                break;
-
-            case PATH:
-                path();
-                break;
-
-            case LIST:
-                if (option != NULL && strcmp(option, "-l") == 0)
-                {
-                    list_long();
-                }
-                else if (option != NULL)
-                {
-                    printf("Invalid option for list command. Use '-l' for long format.\n");
-                }
-                else 
-                {
-                    list();
-                }
-                break;
-
-            case SAY:
-                if (argument != NULL)
-                {
-                    say(argument);
-                }
-                else
-                {
-                    say("Please provide a message to say.");
-                }
-                break;
-
-            case INFO:
-                info();
-                break;
-
-            case PAST:
-                past();
-                break;
-
-            case SHOW:
-                if (argument != NULL)
-                {
-                    show(argument);
-                }
-                else if(redir_type != NULL && strcmp(redir_type, "<") == 0)
-                {
-                    char buffer[1024];
-                    ssize_t bytes;
-
-                    while((bytes = read(STDIN_FILENO, buffer, sizeof(buffer))) > 0)
-                    {
-                        write(STDOUT_FILENO, buffer, bytes);
-                    }
-
-                }
-                else
-                {
-                    say("Please provide a file to show.");
-                }
-                break;
-
-            case COPY:
-                printf("argument: %s, destination: %s\n", argument, destination);
-                if (argument != NULL)
-                {
-                    if (destination != NULL)
-                    {
-                        copy(argument, destination, option);
-                    }
-                    else
-                    {
-                        say("Please provide a destination for the copy command.");
-                    }
-                }
-                else
-                {
-                    say("Please provide a source file for the copy command.");
-                }
-                break;
-            case MOVE:
-                if (argument != NULL)
-                {
-                    if (destination != NULL)
-                    {
-                        move(argument, destination, option);
-                    }
-                    else
-                    {
-                        say("Please provide a destination for the move command.");
-                    }
-                }
-                else
-                {
-                    say("Please provide a source file for the move command.");
-                }
-                break;
-            case DEL:
-                if (argument != NULL)
-                {
-                    del(argument, option);
-                }
-                else
-                {
-                    say("Please provide a target file or directory for the del command.");
-                }
-                break;
-            case NEWDIR:
-                if (argument != NULL)
-                {
-                    newdir(argument);
-                }
-                else
-                {
-                    say("Please provide a name for the new directory.");
-                }
-                break;
-            case NEWFILE:
-                if (argument != NULL)
-                {
-                    newfile(argument);
-                }
-                else
-                {
-                    say("Please provide a name for the new file.");
-                }
-                break;
-            
-            case CLEAN:
-                clean_screen();
-                break;
-            
-            default:
-                execute_external_command(cmd, option, argument, NULL, NULL, background);
-                break;
-
+            return;
+        }
         
-    }
-        // Restore stdout
+    // Restore stdout
         if (saved_stdout != -1)
         {   
             fflush(stdout);
@@ -1153,113 +1581,458 @@ void manual_mode(void)
     }
 }
 
-/*
-void menu_mode(void)
+
+void load_ocshrc(void)
 {
-    int choice;
+    FILE *file = fopen(".ocshrc", "r");
 
-    do
+    if (file == NULL)
+        return;
+
+    char line[1024];
+
+    while (fgets(line, sizeof(line), file) != NULL)
     {
-        printf("\n--- Menu Mode ---\n");
-        printf("1. Change directory\n");
-        printf("2. List files\n");
-        printf("3. Show current directory\n");
-        printf("0. Back to main menu\n");
-        printf("Choose an option: ");
+        line[strcspn(line, "\n")] = '\0';
 
-        if (scanf("%d", &choice) != 1)
-        {
-            printf("Please enter a number.\n");
-
-            while (getchar() != '\n')
-                ;
-
-            choice = -1;
+        if (line[0] == '\0' || line[0] == '#')
             continue;
-        }
 
-        switch (choice)
+        char *cmd = strtok(line, " \t");
+
+        if (cmd == NULL)
+            continue;
+
+        char *argument = strtok(NULL, "\n");
+        char *option = NULL;
+
+        if (argument != NULL)
         {
-            case 1:
-                printf("Change directory selected.\n");
-                break;
+            while (*argument == ' ' || *argument == '\t')
+                argument++;
 
-            case 2:
-                printf("List files selected.\n");
-                break;
-
-            case 3:
-                printf("Show current directory selected.\n");
-                break;
-
-            case 0:
-                printf("Returning to main menu...\n");
-                break;
-
-            default:
-                printf("Invalid option. Try again.\n");
+            if (*argument == '-')
+            {
+                option = strtok(argument, " \t");
+                argument = strtok(NULL, "\n");
+            }
         }
 
-    } while (choice != 0);
+        execute_command(cmd, option, argument, NULL, NULL, 0);
+    }
+
+    fclose(file);
 }
 
- 
-int welcome_screen(void)
+int evaluate_condition(char *condition)
 {
-    int choice;
-    do
+
+    condition = expand_variable(condition);
+
+    int a, b;
+    char operator[10];
+
+    if (sscanf(condition, "%d %9s %d", &a, operator, &b) != 3)
     {
-        clean_screen();
+        printf("ocsh: invalid condition\n");
+        return 0;
+    }
 
-        print_separator_line();
-        print_centered("Welcome to OCSH");
-        print_separator_line();
-        printf("\nThis is a simple shell program that allows you to execute commands and manage files.\n\n");
+    if (strcmp(operator, "-eq") == 0)
+        return a == b;
 
-        printf("1. Manual mode\n");
-        printf("2. Menu mode\n");
-        printf("0. Exit\n");
-        printf("Choose an option: ");
+    if (strcmp(operator, "-ne") == 0)
+        return a != b;
 
-        if (scanf("%d", &choice) != 1)
-        {
-            printf("Please enter a number.\n");
-            choice = -1;
-            
-        }
+    if (strcmp(operator, "-gt") == 0)
+        return a > b;
 
-        int c;
-        while ((c = getchar()) != '\n' && c != EOF)
-                ;
+    if (strcmp(operator, "-lt") == 0)
+        return a < b;
 
-        if (choice == -1)
-            continue;
+    if (strcmp(operator, "-ge") == 0)
+        return a >= b;
 
-        switch (choice)
-        {
-            case 1:
-                manual_mode();
-                break;
+    if (strcmp(operator, "-le") == 0)
+        return a <= b;
 
-            case 2:
-                menu_mode();
-                break;
-
-            case 0:
-                break;
-
-            default:
-                printf("Invalid option. Try again.\n");
-        }
-
-    } while (choice != 0);
-
-
+    printf("ocsh: unknown operator '%s'\n", operator);
     return 0;
 }
-*/
-int main(void)
+
+
+
+void execute_for_loop(char *variable, char *values, char *commands)
 {
-    manual_mode();
+    char *value = strtok(values, " \t");
+
+    while (value != NULL)
+    {
+        setenv(variable, value, 1);
+
+        char *command = strtok(commands, "\n");
+
+        while (command != NULL)
+        {
+            char line[1024];
+
+            strcpy(line, command);
+
+            // Expand variables before execution
+            char *expanded = expand_variable(line);
+
+            char *cmd = strtok(expanded, " \t");
+            char *argument = strtok(NULL, "");
+
+            if (cmd != NULL)
+            {
+                if (parse_command(cmd) == SAY && argument != NULL)
+                    execute_command(cmd, NULL, argument, NULL, NULL, 0);
+                else
+                    execute_command(cmd, NULL, argument, NULL, NULL, 0);
+            }
+
+            command = strtok(NULL, "\n");
+        }
+
+        value = strtok(NULL, " \t");
+    }
+}
+
+
+void run_script(const char *filename)
+{
+    FILE *file = fopen(filename, "r");
+
+    if (file == NULL)
+    {
+        perror("ocsh");
+        return;
+    }
+
+    char line[1024];
+
+    int execute_block = 1;
+    char loop_variable[100];
+    char loop_values[1024];
+    char loop_commands[10000] = "";
+    int inside_for = 0;
+    int inside_while = 0;
+    char while_condition[256];
+    char while_commands[10000] = "";
+
+    while (fgets(line, sizeof(line), file) != NULL)
+    {
+        line[strcspn(line, "\n")] = '\0';
+
+       
+        // Ignore empty lines and comments
+        if (line[0] == '\0' || line[0] == '#')
+            continue;
+
+        // Display the command being executed
+        //printf("ocsh> %s\n", line);
+
+
+        char *script_line = line;
+
+        while (*script_line == ' ' || *script_line == '\t')
+            script_line++;
+
+        if (strncmp(script_line, "if ", 3) == 0)
+        {
+            execute_block = evaluate_condition(script_line + 3);
+            printf("ocsh> %s\n", script_line);
+            continue;
+        }
+
+        if (strcmp(script_line, "else") == 0)
+        {
+            execute_block = !execute_block;
+            printf("ocsh> else\n");
+            continue;
+        }
+
+        if (strcmp(script_line, "endif") == 0)
+        {
+            execute_block = 1;
+            printf("ocsh> endif\n");
+            continue;
+        }
+
+        if (!execute_block)
+            continue;
+
+        memmove(line, script_line, strlen(script_line) + 1);
+
+        //while loop handling
+        if (strncmp(line, "while ", 6) == 0)
+        {
+            snprintf(while_condition, sizeof(while_condition), "%s", line + 6);
+            while_commands[0] = '\0';
+            inside_while = 1;
+            continue;
+        }
+
+        if (strcmp(line, "endwhile") == 0)
+        {
+            inside_while = 0;
+
+            char temp_filename[] = "/tmp/ocsh_while_XXXXXX";
+            int fd = mkstemp(temp_filename);
+
+            if (fd == -1)
+            {
+                perror("mkstemp");
+                continue;
+            }
+
+            FILE *temp_file = fdopen(fd, "w");
+            
+            if (temp_file == NULL)
+            {
+                perror("fdopen");
+                close(fd);
+                unlink(temp_filename);
+                continue;
+            }
+
+            fputs(while_commands, temp_file);
+            fclose(temp_file);
+
+            while (evaluate_condition(while_condition))
+            {
+                run_script(temp_filename);
+            }
+
+            unlink(temp_filename);
+            continue;
+        }
+
+        if (inside_while)
+        {
+            strcat(while_commands, line);
+            strcat(while_commands, "\n");
+            continue;
+        }
+
+
+
+        //for loop handling
+
+        if (strncmp(line, "for ", 4) == 0)
+        {
+            char *saveptr;
+            char *token = strtok_r(line + 4, " \t", &saveptr);
+
+            if (token == NULL)
+            {
+                printf("ocsh: invalid for syntax\n");
+                continue;
+            }
+
+            strcpy(loop_variable, token);
+
+            token = strtok_r(NULL, " \t", &saveptr);
+
+            if (token == NULL || strcmp(token, "in") != 0)
+            {
+                printf("ocsh: expected 'in' after variable\n");
+                continue;
+            }
+
+            loop_values[0] = '\0';
+
+            char *values_start = saveptr;
+
+            if (values_start != NULL)
+            {
+                while (*values_start == ' ' || *values_start == '\t')
+                    values_start++;
+
+                snprintf(loop_values, sizeof(loop_values), "%s", values_start);
+            }
+
+            loop_commands[0] = '\0';
+            inside_for = 1;
+
+            continue;
+        }
+
+        if (strcmp(line, "endfor") == 0)
+        {
+            inside_for = 0;
+
+            char temp_filename[] = "/tmp/ocsh_loop_XXXXXX";
+            int fd = mkstemp(temp_filename);
+
+            if (fd == -1)
+            {
+                perror("mkstemp");
+                continue;
+            }
+
+            FILE *temp_file = fdopen(fd, "w");
+
+            if (temp_file == NULL)
+            {
+                perror("fdopen");
+                close(fd);
+                unlink(temp_filename);
+                continue;
+            }
+
+            fputs(loop_commands, temp_file);
+            fclose(temp_file);
+
+            char values_copy[1024];
+            snprintf(values_copy, sizeof(values_copy), "%s", loop_values);
+
+            char *saveptr;
+            char *value = strtok_r(values_copy, " \t", &saveptr);
+
+            while (value != NULL)
+            {
+                setenv(loop_variable, value, 1);
+                run_script(temp_filename);
+
+                value = strtok_r(NULL, " \t", &saveptr);
+            }
+
+            unlink(temp_filename);
+            continue;
+        }
+
+        if (inside_for)
+        {
+            strcat(loop_commands, line);
+            strcat(loop_commands, "\n");
+            continue;
+        }
+
+        // Handle command substitution: $(...)
+        char *sub_command = extract_substitution(line);
+
+        if (sub_command != NULL)
+        {
+            char *result = command_substitution(sub_command);
+
+            if (result != NULL)
+            {
+                char new_command[1024];
+                char *start = strstr(line, "$(");
+                char *end = strchr(start, ')');
+
+                if (start != NULL && end != NULL)
+                {
+                    *start = '\0';
+
+                    snprintf(new_command, sizeof(new_command),
+                             "%s%s%s", line, result, end + 1);
+
+                    strcpy(line, new_command);
+                }
+            }
+        }
+
+        // Handle backticks
+        char *backtick_command = extract_backticks(line);
+
+        if (backtick_command != NULL)
+        {
+            char *result = command_substitution(backtick_command);
+
+            if (result != NULL)
+            {
+                char new_command[1024];
+                char *start = strchr(line, '`');
+                char *end = strchr(start + 1, '`');
+
+                if (start != NULL && end != NULL)
+                {
+                    *start = '\0';
+
+                    snprintf(new_command, sizeof(new_command),
+                             "%s%s%s", line, result, end + 1);
+
+                    strcpy(line, new_command);
+                }
+            }
+        }
+
+        // Handle pipelines
+        if (strstr(line, "->") != NULL)
+        {
+            execute_pipe(line);
+            continue;
+        }
+
+        // Parse command and arguments
+        char *cmd = strtok(line, " \t");
+        char *option = NULL;
+        char *argument = NULL;
+        char *destination = NULL;
+
+        char argument_buffer[1024] = "";
+        char *token = strtok(NULL, " \t");
+
+        while (token != NULL)
+        {
+            if (token[0] == '-')
+            {
+                option = token;
+            }
+            else if (parse_command(cmd) == SAY)
+            {
+                if (argument_buffer[0] != '\0')
+                    strcat(argument_buffer, " ");
+
+                strcat(argument_buffer, token);
+            }
+            else if (argument == NULL)
+            {
+                argument = token;
+            }
+            else
+            {
+                destination = token;
+            }
+
+            token = strtok(NULL, " \t");
+        }
+
+        if (cmd == NULL)
+            continue;
+
+        if (parse_command(cmd) == SAY && argument_buffer[0] != '\0')
+            argument = argument_buffer;
+
+        if (argument != NULL)
+            argument = expand_variable(argument);
+
+        if (execute_command(cmd, option, argument,
+                            destination, NULL, 0))
+        {
+            break;
+        }
+    }
+
+    fclose(file);
+}
+
+
+int main(int argc, char *argv[])
+{
+    
+
+    if (argc > 1)
+    {
+        run_script(argv[1]);
+    }
+    else
+    {
+        manual_mode();
+    }
+
     return 0;
 }
