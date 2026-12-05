@@ -15,11 +15,20 @@
 #include <errno.h>
 #include <stddef.h>
 #include <limits.h>
+#include <sys/utsname.h>
+
+/*
+ * Includes used by process management, terminal control, completion, signals,
+ * file descriptors, and environment/script features are kept above the implementation.
+ * MAX_HISTORY limits the simple circular-style history array used by the past command.
+ * MAX_COMMAND_LENGTH also controls several fixed-size parsing and argument buffers.
+ */
 #define MAX_HISTORY 100
 #define MAX_COMMAND_LENGTH 100
 
 
 
+/* Names of commands handled specially by the shell. Other command names return UNKNOWN. */
 enum command
 {
     QUIT,
@@ -36,10 +45,17 @@ enum command
     NEWDIR,
     NEWFILE,
     CLEAN,
+    OSINFO,
     EXPORT,
     INCREMENT,
     UNKNOWN
 };
+
+/*
+ * Convert the command name to an enum value for dispatch.
+ * The trailing "++" check is performed before exact-name checks so i++ becomes INCREMENT.
+ * This function changes no state; execute_command() uses the result to choose behavior.
+ */
 enum command parse_command(const char *input)
 {
     size_t len = strlen(input);
@@ -109,24 +125,30 @@ enum command parse_command(const char *input)
     {
         return EXPORT;
     }
+    else if (strcmp(input, "osinfo") == 0)
+    {
+        return OSINFO;
+    }
     else
     {
         return UNKNOWN;
     }
 }
 
-char history[MAX_HISTORY][MAX_COMMAND_LENGTH]; // Circular buffer for command history
-int history_count = 0; // Number of commands stored in history
-int last_exit_status = 0; // Last exit status of a command
-pid_t last_background_pid = 0; // Last background process PID
+char history[MAX_HISTORY][MAX_COMMAND_LENGTH]; /* Stores recently entered manual-mode commands. */
+int history_count = 0; /* Number of entries currently stored; this implementation does not rotate the array. */
+int last_exit_status = 0; /* Used by $? expansion after a foreground child exits or receives a signal. */
+pid_t last_background_pid = 0; /* Used by $! expansion after a command is started with '&'. */
 
 
+/* Clear the terminal and place the cursor at row/column 1 using ANSI escape sequences. */
 void clean_screen()
 {
     printf("\033[2J\033[H");
 }
 
 
+/* Ask the terminal for its width through ioctl; TIOCGWINSZ reads window dimensions. */
 int get_terminal_width()
 {
     struct winsize w;
@@ -135,6 +157,7 @@ int get_terminal_width()
 }
 
 
+/* Draw a full-width separator from '-' characters. */
 void print_separator_line()
 {
     int width = get_terminal_width();
@@ -145,6 +168,7 @@ void print_separator_line()
     putchar('\n');
 }
 
+/* Center text approximately by printing spaces before an ANSI red heading. */
 void print_centered(const char *text)
 {
     int width = get_terminal_width();
@@ -161,7 +185,12 @@ void print_centered(const char *text)
 
 
 // Built-in command implementations
+/*
+ * These functions implement shell features without using the external argv/exec
+ * path. Changes such as chdir are made in the shell process itself when appropriate.
+ */
 
+    /* chdir changes the shell's own working directory; it does not start a child process. */
     void go(const char *path)
     {
         if (chdir(path) == -1)
@@ -170,6 +199,7 @@ void print_centered(const char *text)
         }
     }
 
+    /* Return from manual mode to main() by terminating the shell process. */
     void quit(void)
     {
         printf("Exiting the shell. Goodbye!\n");
@@ -177,6 +207,7 @@ void print_centered(const char *text)
 
     }
 
+    /* getcwd obtains the shell's current directory and prints it in text form. */
     void path(void)
     {
         char cwd[PATH_MAX];
@@ -190,12 +221,13 @@ void print_centered(const char *text)
         }
     }
 
+    /* Print one message unchanged on stdout. */
     void say(const char *message)
     {
         printf("%s\n", message);
     }
 
-    // Display available commands and their descriptions    
+    /* Display available commands and operator syntax for the user-facing manual. */
     void info(void)
     {
         printf("Available commands:\n");
@@ -221,6 +253,7 @@ void print_centered(const char *text)
         // Output and information
         printf("  say <message>      - Print a message to the console\n");
         printf("  info               - Display available commands\n");
+        printf("  osinfo             - Display operating system information\n");
         printf("  clean              - Clear the terminal screen\n");
 
         // History and configuration
@@ -255,17 +288,40 @@ void print_centered(const char *text)
     }
 
 
-    
+    void osinfo(void)
+    {
+        struct utsname info;
+
+        if (uname(&info) == -1)
+        {
+            perror("uname");
+            return;
+        }
+
+        printf("Operating System: %s\n", info.sysname);
+        printf("Hostname: %s\n", info.nodename);
+        printf("Kernel Release: %s\n", info.release);
+        printf("Kernel Version: %s\n", info.version);
+        printf("Architecture: %s\n", info.machine);
+    }
+
 // Save command to history
+    /*
+     * Copy a command into the fixed history array until MAX_HISTORY is reached.
+     * When full, later commands are intentionally ignored rather than overwriting old entries.
+     */
     void save_history(const char *command)
     {
         if (history_count < MAX_HISTORY)
         {
+            if( strlen(command) == 0)
+                return;
             strcpy(history[history_count], command);
             history_count++;
         }
     }
 
+    /* Print entries in insertion order, with human-readable 1-based numbering. */
     void past(void)
     {
         printf("Command History:\n");
@@ -279,7 +335,13 @@ void print_centered(const char *text)
 
 
 // Alias command implementations
+/*
+ * These wrappers create a child with fork(), select a Linux program, and replace
+ * the child with execvp(). The parent calls wait() so the built-in behaves synchronously.
+ * fork makes a copy of the shell; execvp replaces only that copy with the external program.
+ */
 
+    /* Run ls --color=auto in a child to provide the list alias. */
     void list()
     {
 
@@ -303,6 +365,7 @@ void print_centered(const char *text)
         }
     }
 
+    /* Run ls -l --color=auto in a child to provide detailed directory output. */
     void list_long(void)
     {
         
@@ -326,6 +389,7 @@ void print_centered(const char *text)
         }
     }
 
+    /* Run cat on one file so show resembles an external file-printing command. */
     void show(char *argument){
         pid_t pid = fork();
         if (pid < 0)
@@ -346,6 +410,7 @@ void print_centered(const char *text)
         }
     }
 
+    /* Run cp normally or with -r to copy files or recursively copy directories. */
     void copy(char *source, char *destination, char *option){
         pid_t pid = fork();
         if (pid < 0)
@@ -380,6 +445,7 @@ void print_centered(const char *text)
         }
     }
 
+    /* Run mv normally or with -f to rename or replace a file or directory. */
     void move(char *source, char *destination, char *option){
             pid_t pid = fork();
             if (pid < 0)
@@ -414,6 +480,7 @@ void print_centered(const char *text)
             }
         }
 
+    /* Run rm normally or with -r to delete a target or directory recursively. */
     void del(char *target, char *option){
         pid_t pid = fork();
         if (pid < 0)
@@ -448,6 +515,7 @@ void print_centered(const char *text)
         }
     }
 
+    /* Run mkdir to create one directory in the shell's current working directory. */
     void newdir(char *directory){
         pid_t pid = fork();
         if (pid < 0)
@@ -468,6 +536,7 @@ void print_centered(const char *text)
         }
     }
     
+    /* Run touch to create a file or update an existing file's timestamps. */
     void newfile(char *filename){
         pid_t pid = fork();
         if (pid < 0)
@@ -488,6 +557,11 @@ void print_centered(const char *text)
         }
     }
 
+    /*
+     * Change standard input or standard output for the current process using an open file.
+     * open() creates/opens the file and dup2() copies that descriptor onto 0 or 1.
+     * The caller may save and restore standard descriptors around built-in execution.
+     */
     int handle_rediriction(const char *fileName, char *type)
     {
         int fd;
@@ -560,6 +634,11 @@ void print_centered(const char *text)
         return 0;
     } 
 
+    /*
+     * Execute an unrecognized command as an external program.
+     * option and argument are optional argv tokens; redirection is applied in the child;
+     * background=1 leaves the child unreaped here while foreground execution waits for it.
+     */
     void execute_external_command(char *cmd, char *option, 
                                  char *argument, char *redir_type,
                                  char *fileName, int background)
@@ -571,7 +650,7 @@ void print_centered(const char *text)
         }
         else if (pid == 0)
         {
-            signal(SIGINT, SIG_DFL); // Reset SIGINT to default behavior in child
+            signal(SIGINT, SIG_DFL); /* Children do not inherit the shell's readline interrupt handler. */
 
             if (redir_type != NULL && fileName != NULL)
             {
@@ -600,6 +679,7 @@ void print_centered(const char *text)
                 execvp(cmd, args);
             }
 
+            /* execvp() only returns when the program could not be loaded; print a shell error. */
             fprintf(stderr, "%s: command not found\n", cmd);
             _exit(127);
         }
@@ -611,9 +691,10 @@ void print_centered(const char *text)
             if(!background){
                 int status;
 
+                /* waitpid returns the child status and can be interrupted by a signal. */
                 while(waitpid(pid, &status, 0) == -1){
                     
-
+                    /* EINTR means retry rather than treating a temporary interruption as a wait failure. */
                     if(errno == EINTR)
                         continue;
                     
@@ -621,10 +702,11 @@ void print_centered(const char *text)
                     return;
                 }
                 
+                /* WIFEXITED identifies a normal exit; WEXITSTATUS extracts its numeric status. */
                 if(WIFEXITED(status)){
                     last_exit_status = WEXITSTATUS(status);
 
-                }else if(WIFSIGNALED(status)){
+                }else if(WIFSIGNALED(status)){ /* Convert death by signal into the conventional 128+signal form. */
                         last_exit_status = 128 + WTERMSIG(status);
 
                     }
@@ -632,6 +714,10 @@ void print_centered(const char *text)
         }
     }
       
+    /*
+     * Pipeline aliases are translated to Linux utility names because execvp replaces
+     * a child directly and therefore cannot call OCSH's C built-in functions.
+     */
     /*
      * Translate OCSH's user-facing aliases to executable names for pipeline children.
      * Pipeline commands use execvp directly, so they cannot rely on the shell's built-in handlers.
@@ -729,6 +815,20 @@ void print_centered(const char *text)
         }
     }
 
+    /*
+     * Pipeline design summary:
+     * 1. split the input into stage strings at "->";
+     * 2. parse and validate every stage;
+     * 3. create stage_count - 1 pipe pairs;
+     * 4. fork one child per stage;
+     * 5. connect neighboring pipe ends with dup2;
+     * 6. close unused descriptors and exec the command;
+     * 7. let the parent close its copies and wait for all children.
+     *
+     * For three stages, pipe 0 carries stage 1 -> stage 2 and pipe 1 carries stage 2 -> stage 3.
+     * Keeping all pipes open in the parent until after every fork would also work here, but
+     * the parent closes them immediately afterward so pipelines receive EOF correctly.
+     */
     /*
      * Parse and run every command separated by "->". The parent creates all pipes
      * and children first; each child duplicates only its neighboring pipe ends,
@@ -868,6 +968,10 @@ void print_centered(const char *text)
         (void)failed;
     }
 
+    /*
+     * SIGINT normally means "interrupt the current shell task."
+     * Here it moves Readline to a new line, clears the partial command, and does not exit the shell.
+     */
     void sigint_handler(int signum)
     {
         (void)signum; // Unused parameter
@@ -876,21 +980,30 @@ void print_centered(const char *text)
         rl_replace_line("", 0); // Clear the current input line
     }
     
+    /* Set by the SIGCHLD handler so manual_mode can reap a completed background child later. */
     volatile sig_atomic_t child_finished = 0;
 
+    /* Keep the SIGCHLD handler minimal: a signal-safe assignment records that a child finished. */
     void sigchld_handler(int signum){
         (void)signum;
         child_finished = 1;
     }
     
+    /*
+     * Reap every immediately available child.
+     * waitpid(-1, NULL, WNOHANG) polls rather than blocking; > 0 means another child was collected.
+     */
     void reap_finished_children(void){
         while(waitpid(-1, NULL, WNOHANG) > 0){
-            //
+            
         }
     }
 
 
-    //export
+    /*
+     * Add or update an environment variable.
+     * The '=' is replaced with a terminator so input is split into name and value; setenv overwrites.
+     */
     void export_variable(char *input)
     {
         char *equal = strchr(input, '=');
@@ -917,7 +1030,11 @@ void print_centered(const char *text)
             perror("export");
         }
     }
-    //$NAME
+    /*
+     * Expand $NAME, ${NAME}, $?, and $! inside one input string.
+     * This static result buffer is reused each call, so a later expansion replaces the previous text.
+     * getenv() reads process environment values and setenv() is the matching environment writer.
+     */
     char *expand_variable(char *input)
     {
         static char result[1024];
@@ -929,6 +1046,7 @@ void print_centered(const char *text)
 
                 src++;
 
+                /* $? expands to the status of the most recently waited-for foreground command. */
                 if (*src == '?')
                 {
                     char status[20];
@@ -944,6 +1062,7 @@ void print_centered(const char *text)
                     continue;
                 }
 
+                /* $! expands to the PID recorded for the most recent background command. */
                 if (*src == '!')
                 {
                     char pid_str[20];
@@ -961,6 +1080,7 @@ void print_centered(const char *text)
 
                 int braced = 0;
                 
+                /* Braces allow an unambiguous variable name such as ${NAME}. */
                 if(*src == '{'){
                     braced = 1;
                     src++;
@@ -968,6 +1088,7 @@ void print_centered(const char *text)
                 char name[256];
                 int i = 0;
 
+                /* Variable names accept letters, digits, and underscores, with no size overflow here. */
                 while((*src >= 'A' && *src <= 'Z')||
                       (*src >= 'a' && *src <= 'z')||
                       (*src >= '0' && *src <= '9')||
@@ -995,6 +1116,10 @@ void print_centered(const char *text)
         return result;
     }
 
+    /*
+     * Find the contents between the first "$(..." sequence and the next ')'.
+     * The return is a pointer to a static buffer, not newly allocated memory.
+     */
     char *extract_substitution(char *input)
     {
         static char sub_command[1024];
@@ -1022,6 +1147,10 @@ void print_centered(const char *text)
         return sub_command;
     }
     
+    /*
+     * Find the contents between the first pair of backticks.
+     * The static buffer keeps the extracted command alive until the caller invokes substitution.
+     */
     char *extract_backticks(char *input)
     {
         static char sub_command[1024];
@@ -1048,6 +1177,12 @@ void print_centered(const char *text)
 
         return sub_command;
     }
+
+    /*
+     * Run a command in a child and capture its stdout through a pipe.
+     * The parent reads until EOF, removes trailing line endings, and returns the collected text.
+     * Pipeline children use execute_pipe(); ordinary commands are parsed into execvp() arguments.
+     */
     char *command_substitution(char *command)
     {
         int pipe_fd[2];
@@ -1070,12 +1205,14 @@ void print_centered(const char *text)
 
         if (pid == 0)
         {
+            /* Close the read end: this child exists only to send command output to the parent. */
             close(pipe_fd[0]);
 
+            /* dup2 replaces stdout (1) with the pipe write end, then the original write descriptor is closed. */
             dup2(pipe_fd[1], STDOUT_FILENO);
             close(pipe_fd[1]);
 
-            // Check if the command contains a pipeline
+            /* A pipeline cannot be represented by one execvp argv array; delegate it to execute_pipe(). */
             if (strstr(command, "->") != NULL)
             {
                 execute_pipe(command);
@@ -1101,6 +1238,7 @@ void print_centered(const char *text)
             _exit(EXIT_FAILURE);
         }
 
+        /* The parent closes the write end and reads all bytes available from the child. */
         close(pipe_fd[1]);
 
         static char output[4096];
@@ -1128,6 +1266,10 @@ void print_centered(const char *text)
         return output;
     }
 
+    /*
+     * Readline calls this generator repeatedly to find command-name matches for one partial word.
+     * state=0 starts a new match pass; later calls advance through the static command list.
+     */
     char *command_generator(const char *text, int state)
     {
         static int index;
@@ -1152,6 +1294,10 @@ void print_centered(const char *text)
         return NULL;
     }
 
+    /*
+     * Return Readline completion matches only when completion begins at the first word.
+     * rl_completion_matches asks command_generator for each candidate beginning with text.
+     */
     char **command_completion(const char *text, int start, int end)
     {
         (void)end;
@@ -1163,6 +1309,12 @@ void print_centered(const char *text)
     }
 
 
+    /*
+     * Central built-in dispatcher.
+     * cmd is the command name, option/argument/destination are parsed fields, redir_type is
+     * an already-applied redirection mode, and background controls external process waiting.
+     * QUIT returns 1 so manual_mode stops; all other successful dispatches return 0.
+     */
     int execute_command(char *cmd, char *option, char *argument,
                     char *destination, char *redir_type, int background)
     {
@@ -1282,6 +1434,7 @@ void print_centered(const char *text)
                 char variable[256];
                 size_t len = strlen(cmd);
 
+                /* Remove the final two bytes ("++") to obtain the environment variable name. */
                 if (len <= 2 || len - 2 >= sizeof(variable))
                 {
                     printf("ocsh: invalid increment\n");
@@ -1303,6 +1456,7 @@ void print_centered(const char *text)
                 errno = 0;
                 long number = strtol(value, &endptr, 10);
 
+                /* strtol must consume the entire value and must not report errno overflow. */
                 if (errno != 0 || *endptr != '\0' || number == LONG_MAX)
                 {
                     printf("ocsh: variable '%s' is not a valid integer\n", variable);
@@ -1319,7 +1473,11 @@ void print_centered(const char *text)
 
             }
                 
+            case OSINFO:
+                osinfo();
+                break;
             default:
+                /* Unknown command names are attempted as external executables through fork/execvp. */
                 execute_external_command(cmd, option, argument, NULL, NULL, background);
                 break;
         }
@@ -1330,16 +1488,23 @@ void print_centered(const char *text)
     void load_ocshrc();
 
 
+/*
+ * Interactive loop: initialize signal handlers and Readline, display the banner,
+ * load startup commands, read one line, expand it, parse it, and dispatch it.
+ * quit and EOF both stop this function and return to main().
+ */
 void manual_mode(void)
 {
     char command[100];
 
+    /* SA_RESTART makes some interrupted system calls resume instead of returning EINTR. */
     struct sigaction sa;
     sa.sa_handler = sigint_handler;
     sigemptyset(&sa.sa_mask);
     sa.sa_flags = SA_RESTART; // Restart interrupted system calls
     sigaction(SIGINT, &sa, NULL);
 
+    /* SIGCHLD records that a background child changed state; reap_finished_children performs the wait. */
     struct sigaction sa_chld;
     sa_chld.sa_handler = sigchld_handler;
     sigemptyset(&sa_chld.sa_mask);
@@ -1357,35 +1522,39 @@ void manual_mode(void)
 
     rl_attempted_completion_function = command_completion;
 
+    /* Every iteration represents one interactive command line. */
     while (1)
-    {d
+    {
         
         if(child_finished){
-
             child_finished = 0;
             reap_finished_children();
         }
 
+        /* readline provides editing/history; it returns NULL for EOF (for example Ctrl-D). */
         char *input = readline("\001\033[1;32m\002ocsh> \001\033[0m\002");
 
         if (input == NULL)
             break;
 
         if (strlen(input) > 0)
-            add_history(input);
+            add_history(input); 
 
+        /* Copy the allocated Readline string into the fixed command buffer before freeing it. */
         strncpy(command, input, sizeof(command) - 1);
         command[sizeof(command) - 1] = '\0';
 
         free(input);
 
-        command[strcspn(command, "\n")] = '\0';
+        command[strcspn(command, "\n")] = '\0'; // Remove any trailing newline character
 
-        save_history(command);
+        save_history(command); // Save the command 
 
+        /* Extract substitution text separately; replacement happens only if the child returns output. */
         char *sub_command = extract_substitution(command);
         char *backtick_command = extract_backticks(command);
 
+        //say 'path'
         if (backtick_command != NULL)
         {
             char *result = command_substitution(backtick_command);
@@ -1408,7 +1577,7 @@ void manual_mode(void)
                 }
             }
         }
-
+        //say $(path)
         if (sub_command != NULL)
         {
             char *result = command_substitution(sub_command);
@@ -1432,7 +1601,11 @@ void manual_mode(void)
             }
         }
 
-        /* Handle pipelines before the single-command strtok parser can consume their arguments. */
+
+        /*
+         * Handle pipelines before strtok sees the "->" stages.
+         * execute_pipe receives the whole line and performs stage parsing internally.
+         */
         char *pipe_detection = strstr(command, "->");
 
         if (pipe_detection != NULL)
@@ -1441,30 +1614,33 @@ void manual_mode(void)
             continue;
         }
         
-        // Handle background execution by checking for a trailing '&' and removing it from the command string.
+        /* A trailing & marks foreground-versus-background execution; remove it before tokenization. */
         int background = 0;
         int len = strlen(command);
 
-        // Remove trailing whitespace before checking for '&'
+        /* trailing whitespace must be removed before testing the final character. */
         while(len > 0 && (command[len - 1] == ' ' || command[len - 1] == '\t')){
             command[--len] = '\0';
         }
 
-        // Check if the last character is '&' for background execution
+        /* The & is shell syntax, so it is not passed to the external program. */
         if(len > 0 && command[len - 1] == '&'){ 
             background = 1; 
             command[--len] = '\0';  // Remove the '&' from the command string
         }
 
-        // tokenize command and extract command, option, argument, destination, redirection type, and file name
-        char *cmd = strtok(command, " \t");
-        char *option = NULL;
-        char *argument = NULL;
-        char *destination = NULL;
-        char *redir_type = NULL;
-        char *fileName = NULL;
+        /*
+         * strtok modifies the command buffer and replaces separators with '\0'.
+         * The first token is cmd; later tokens fill option, argument, destination, or redirection fields.
+         */
+        char *cmd = strtok(command, " \t"); //cmd as path, list ...
+        char *option = NULL; //option as -l
+        char *argument = NULL; //argument as a
+        char *destination = NULL; // destination as b
+        char *redir_type = NULL; // redirection type as >, >>, or <
+        char *fileName = NULL; // fileName filename.txt ... 
 
-        char *token = strtok(NULL, " \t");
+        char *token = strtok(NULL, " \t"); 
 
         while (token != NULL)
         {
@@ -1516,6 +1692,10 @@ void manual_mode(void)
         int saved_stdout = -1;
         int saved_stdin = -1;
 
+        /*
+         * Redirection is temporarily installed in the shell process for built-in commands.
+         * dup() saves the original descriptor, handle_rediriction() replaces it, and the code below restores it.
+         */
         if (redir_type != NULL)
         {
             if (fileName == NULL)
@@ -1582,6 +1762,10 @@ void manual_mode(void)
 }
 
 
+/*
+ * Read startup commands from .ocshrc in the current directory.
+ * It is called by manual_mode after terminal setup and dispatches lines through execute_command().
+ */
 void load_ocshrc(void)
 {
     FILE *file = fopen(".ocshrc", "r");
@@ -1624,6 +1808,10 @@ void load_ocshrc(void)
     fclose(file);
 }
 
+/*
+ * Parse an if-condition with one of the shell's numeric comparison operators.
+ * expand_variable() occurs first, so values such as $i can participate in the comparison.
+ */
 int evaluate_condition(char *condition)
 {
 
@@ -1662,6 +1850,11 @@ int evaluate_condition(char *condition)
 
 
 
+/*
+ * Execute one collected for-loop body once for every whitespace-separated value.
+ * setenv() changes the loop variable, expand_variable() resolves it in each command,
+ * and execute_command() performs the resulting simple command.
+ */
 void execute_for_loop(char *variable, char *values, char *commands)
 {
     char *value = strtok(values, " \t");
@@ -1700,6 +1893,11 @@ void execute_for_loop(char *variable, char *values, char *commands)
 }
 
 
+/*
+ * Interpret a text script one line at a time.
+ * It handles conditions, for/while blocks, substitutions, pipelines, and ordinary commands.
+ * Loop bodies are collected and written to mkstemp temporary files, then run recursively.
+ */
 void run_script(const char *filename)
 {
     FILE *file = fopen(filename, "r");
