@@ -1,4 +1,4 @@
-# OCSH (Our Custom Shell)
+# OCSH 
 
 OCSH is a custom mini-shell written in C as an Operating Systems project. It combines a small set of built-in commands and aliases with standard Linux process execution, GNU Readline input, pipelines, redirection, environment variables, command substitution, and a simple script interpreter.
 
