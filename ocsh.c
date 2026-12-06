@@ -617,7 +617,7 @@ void print_centered(const char *text)
                 return -1;
             }
             if (dup2(fd, STDIN_FILENO) == -1)
-            {
+            { 
                 perror("dup2");
                 close(fd);
                 return -1;
@@ -1533,7 +1533,7 @@ void manual_mode(void)
 
         /* readline provides editing/history; it returns NULL for EOF (for example Ctrl-D). */
         char *input = readline("\001\033[1;32m\002ocsh> \001\033[0m\002");
-
+        
         if (input == NULL)
             break;
 
@@ -1665,7 +1665,7 @@ void manual_mode(void)
                 if (argument == NULL){
                     argument = token;
                 }
-                else{
+                else{ 
                     char *temp = malloc(strlen(argument) + strlen(token) + 2);
 
                     if(temp != NULL){
@@ -1940,21 +1940,18 @@ void run_script(const char *filename)
         if (strncmp(script_line, "if ", 3) == 0)
         {
             execute_block = evaluate_condition(script_line + 3);
-            printf("ocsh> %s\n", script_line);
             continue;
         }
 
         if (strcmp(script_line, "else") == 0)
         {
             execute_block = !execute_block;
-            printf("ocsh> else\n");
             continue;
         }
 
         if (strcmp(script_line, "endif") == 0)
         {
             execute_block = 1;
-            printf("ocsh> endif\n");
             continue;
         }
 

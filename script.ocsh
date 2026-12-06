@@ -1,0 +1,18 @@
+if 5 -gt 10
+    say Condition is true
+else
+    say Condition is false
+endif
+
+
+for i in 1 2 3 4 5
+    say $i
+endfor
+
+
+export var=1
+
+while $var -lt 5
+    say $var,
+    var++
+endwhile

@@ -2,3 +2,4 @@ export USER=CHADI
 
 export PROJECT=OCSH
 
+say "hello $USER, welcome to the $PROJECT project!"
